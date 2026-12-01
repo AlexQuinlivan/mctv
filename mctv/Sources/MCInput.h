@@ -17,6 +17,7 @@
 //
 // The Siri Remote's touch surface moves the pointer in menus and looks around
 // while playing. Click = left click, Play/Pause = right click, Back = Esc.
+// The iPhone's remote works the same, alongside it.
 //
 // The scripted test (-inputtest) drives a virtual pad and can type.
 #pragma once

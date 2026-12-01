@@ -1,0 +1,22 @@
+With SDL_TV_REMOTE_AS_JOYSTICK off, leaves every remote alone, not only one
+whose product category starts with "Siri Remote". That's any controller with
+only the micro profile, the iPhone's remote included. The check comes first,
+so SDL doesn't change a remote's buttons before it skips it either.
+
+diff --git a/src/joystick/apple/SDL_mfijoystick.m b/src/joystick/apple/SDL_mfijoystick.m
+--- a/src/joystick/apple/SDL_mfijoystick.m
++++ b/src/joystick/apple/SDL_mfijoystick.m
+@@ -300,6 +300,13 @@ static bool IOS_AddMFIJoystickDevice(SDL_JoystickDeviceItem *device, GCController *controller)
+     Uint8 subtype = 0;
+     const char *name = NULL;
+
++#ifdef SDL_PLATFORM_TVOS
++    if (controller.microGamepad && !controller.extendedGamepad &&
++        !SDL_GetHintBoolean(SDL_HINT_TV_REMOTE_AS_JOYSTICK, true)) {
++        return false;
++    }
++#endif
++
+     // Technically we only want to do this when the controller is opened, but we ALSO
+     // want to do this when the controller is opened via HIDAPI or IOKit, and we don't
+     // have an easy way to know if those devices correspond to a specific GCController.

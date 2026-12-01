@@ -13,8 +13,9 @@ MINOS=26.0
 [ -d "$SRC/.git" ] || git clone -q --depth 1 --branch "$TAG" https://github.com/libsdl-org/SDL.git "$SRC"
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$COMMIT" ] || die "$SRC isn't at $TAG ($COMMIT)"
 
-# patches/sdl registers the backend ahead of UIKit's. Applied to clean copies so re-runs are safe.
-git -C "$SRC" checkout -q -- src/video/SDL_video.c src/video/SDL_sysvideo.h
+# patches/sdl registers the backend ahead of UIKit's and keeps SDL off the
+# remotes, which MCInput handles. Applied to clean copies so re-runs are safe.
+git -C "$SRC" checkout -q -- src/video/SDL_video.c src/video/SDL_sysvideo.h src/joystick/apple/SDL_mfijoystick.m
 apply_patches "$SRC" "$ROOT/patches/sdl"
 # SDL compiles everything in src/video/uikit for tvOS, so the backend goes there.
 cp "$ROOT/mctv/sdl/SDL_mctvvideo.m" "$ROOT/mctv/sdl/mctv_sdl.h" "$SRC/src/video/uikit/"

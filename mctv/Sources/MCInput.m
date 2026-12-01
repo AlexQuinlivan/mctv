@@ -19,6 +19,17 @@ static const double kRepeatDelay = 0.45, kRepeatRate = 1.0 / 30;
 // digital d-pad (GCInputDirectionalCardinalDpad) and the inner circle a button
 // (GCInputDirectionalCenterButton). Older remotes only click as a whole.
 typedef enum { RemoteClick, RemotePlayPause, RemoteBack, RemoteUp, RemoteDown, RemoteLeft, RemoteRight, RemoteCount } RemoteButton;
+enum { kMaxRemotes = 4 };
+
+// The clickpad ring and its centre, or nil for both on remotes that click as a whole.
+static GCControllerDirectionPad *RemoteRing(GCController *c) {
+    GCPhysicalInputProfile *p = c.physicalInputProfile;
+    return p.buttons[GCInputDirectionalCenterButton] ? p.dpads[GCInputDirectionalCardinalDpad] : nil;
+}
+static GCControllerButtonInput *RemoteCentre(GCController *c) {
+    GCPhysicalInputProfile *p = c.physicalInputProfile;
+    return p.dpads[GCInputDirectionalCardinalDpad] ? p.buttons[GCInputDirectionalCenterButton] : nil;
+}
 
 static Action GameBinding(MCButton b) {
     switch (b) {
@@ -217,14 +228,13 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
     BOOL _wasGrabbing;
     int _scrollRepeat;
     GCController *_controller;
-    // Siri Remote
-    GCController *_remote;
-    GCControllerDirectionPad *_ring;      // nil on remotes without the clickpad ring
-    GCControllerButtonInput *_center;
+    // Remotes: the Siri Remote, and the iPhone's remote when it's open. Each
+    // is a controller of its own, and they all work at once.
+    NSArray<GCController *> *_remotes;
     BOOL _remoteGC[RemoteCount], _remoteUI[RemoteCount], _remotePrev[RemoteCount], _remoteLatch[RemoteCount];
     Action _remoteActive[RemoteCount];
-    BOOL _touching;
-    CGPoint _touchLast;
+    BOOL _touching[kMaxRemotes];
+    CGPoint _touchLast[kMaxRemotes];
     // keyboard
     BOOL _keyDown[256];
     BOOL _gcKeySeen[256];            // keys the Game Controller keyboard delivers (UIKit copies are then ignored)
@@ -263,10 +273,11 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
 }
 
 - (void)controllersChanged {
-    GCController *pad = nil, *remote = nil;
+    GCController *pad = nil;
+    NSMutableArray<GCController *> *remotes = [NSMutableArray array];
     for (GCController *c in GCController.controllers) {
         if (c.extendedGamepad) { if (!pad) pad = c; }
-        else if (c.microGamepad) { if (!remote) remote = c; }  // the Siri Remote
+        else if (c.microGamepad && remotes.count < kMaxRemotes) [remotes addObject:c];
     }
     if (pad != _controller) {
         _controller = pad;
@@ -280,35 +291,31 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
             _left = _right = CGPointZero;
         }
     }
-    if (remote != _remote) {
-        _remote = remote;
-        MCLog(@"input: %@", remote ? [NSString stringWithFormat:@"remote \"%@\"", remote.vendorName] : @"no remote");
-        _ring = nil;
-        _center = nil;
-        if (remote) {
-            GCMicroGamepad *m = remote.microGamepad;
+    if (![remotes isEqualToArray:_remotes ?: @[]]) {
+        for (GCController *r in remotes) {
+            if ([_remotes containsObject:r]) continue;
+            GCMicroGamepad *m = r.microGamepad;
             m.reportsAbsoluteDpadValues = YES;  // finger position, for trackpad-style movement
             m.allowsRotation = NO;
-            GCPhysicalInputProfile *profile = remote.physicalInputProfile;
-            _ring = profile.dpads[GCInputDirectionalCardinalDpad];
-            _center = profile.buttons[GCInputDirectionalCenterButton];
-            if (_ring && _center) {
-                [self latch:_center into:&_remoteLatch[RemoteClick] name:nil];
-                [self latch:_ring.up into:&_remoteLatch[RemoteUp] name:nil];
-                [self latch:_ring.down into:&_remoteLatch[RemoteDown] name:nil];
-                [self latch:_ring.left into:&_remoteLatch[RemoteLeft] name:nil];
-                [self latch:_ring.right into:&_remoteLatch[RemoteRight] name:nil];
+            GCControllerDirectionPad *ring = RemoteRing(r);
+            if (ring) {
+                [self latch:RemoteCentre(r) into:&_remoteLatch[RemoteClick] name:nil];
+                [self latch:ring.up into:&_remoteLatch[RemoteUp] name:nil];
+                [self latch:ring.down into:&_remoteLatch[RemoteDown] name:nil];
+                [self latch:ring.left into:&_remoteLatch[RemoteLeft] name:nil];
+                [self latch:ring.right into:&_remoteLatch[RemoteRight] name:nil];
             } else {
-                _ring = nil;
-                _center = nil;
                 [self latch:m.buttonA into:&_remoteLatch[RemoteClick] name:nil];
             }
             [self latch:m.buttonX into:&_remoteLatch[RemotePlayPause] name:@"remote Play/Pause"];
             [self latch:m.buttonMenu into:&_remoteLatch[RemoteBack] name:@"remote Back"];
-            MCLog(@"input: remote %@", _ring ? @"has the clickpad ring (d-pad + centre)" : @"clicks as a whole");
+            MCLog(@"input: remote \"%@\" (%@) %@", r.vendorName, r.productCategory,
+                  ring ? @"has the clickpad ring (d-pad + centre)" : @"clicks as a whole");
         }
+        if (!remotes.count) MCLog(@"input: no remote");
+        _remotes = remotes;
         memset(_remoteGC, 0, sizeof(_remoteGC));
-        _touching = NO;
+        memset(_touching, 0, sizeof(_touching));
     }
 }
 
@@ -352,7 +359,7 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
         if (code < 0 || code >= 256 || !_gcKeySeen[code]) [self hidKey:code down:down];
         return YES;
     }
-    if (_remote && press.type != UIPressTypeMenu) return NO;  // the remote goes through the Game Controller framework
+    if (_remotes.count && press.type != UIPressTypeMenu) return NO;  // remotes go through the Game Controller framework
     switch (press.type) {
         case UIPressTypeSelect: _remoteUI[RemoteClick] = down; return YES;
         case UIPressTypeUpArrow: _remoteUI[RemoteUp] = down; if (down) _remoteLatch[RemoteUp] = YES; return YES;
@@ -369,7 +376,7 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
 }
 
 - (void)touchMovedBy:(CGPoint)delta {
-    if (_remote) return;
+    if (_remotes.count) return;
     _lastInput = CACurrentMediaTime();
     _focusNav = NO;
     [self nudge:CGPointMake(delta.x * _scale, delta.y * _scale)];
@@ -439,23 +446,28 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
     [self releaseMovement];
 }
 
-// The Siri Remote's touch surface works like a laptop trackpad, with relative
-// movement while a finger is down.
+// A remote's touch surface works like a laptop trackpad, with relative
+// movement while a finger is down. A button counts as down while it's down
+// on any remote.
 - (void)readRemote {
-    GCMicroGamepad *m = _remote.microGamepad;
-    if (m) {
-        _remoteGC[RemoteClick] = _center ? _center.isPressed : m.buttonA.isPressed;
-        _remoteGC[RemoteUp] = _ring.up.isPressed;
-        _remoteGC[RemoteDown] = _ring.down.isPressed;
-        _remoteGC[RemoteLeft] = _ring.left.isPressed;
-        _remoteGC[RemoteRight] = _ring.right.isPressed;
-        _remoteGC[RemotePlayPause] = m.buttonX.isPressed;
-        _remoteGC[RemoteBack] = m.buttonMenu.isPressed;
+    memset(_remoteGC, 0, sizeof(_remoteGC));
+    for (NSUInteger i = 0; i < _remotes.count; i++) {
+        GCMicroGamepad *m = _remotes[i].microGamepad;
+        if (!m) continue;
+        GCControllerDirectionPad *ring = RemoteRing(_remotes[i]);
+        GCControllerButtonInput *centre = RemoteCentre(_remotes[i]);
+        _remoteGC[RemoteClick] |= centre ? centre.isPressed : m.buttonA.isPressed;
+        _remoteGC[RemoteUp] |= ring.up.isPressed;
+        _remoteGC[RemoteDown] |= ring.down.isPressed;
+        _remoteGC[RemoteLeft] |= ring.left.isPressed;
+        _remoteGC[RemoteRight] |= ring.right.isPressed;
+        _remoteGC[RemotePlayPause] |= m.buttonX.isPressed;
+        _remoteGC[RemoteBack] |= m.buttonMenu.isPressed;
         CGPoint p = CGPointMake(m.dpad.xAxis.value, m.dpad.yAxis.value);
         BOOL touching = p.x != 0 || p.y != 0;
-        if (touching && !_touching) _touchTravel = 0;
-        if (touching && _touching) {
-            double dx = p.x - _touchLast.x, dy = p.y - _touchLast.y;
+        if (touching && !_touching[i]) _touchTravel = 0;
+        if (touching && _touching[i]) {
+            double dx = p.x - _touchLast[i].x, dy = p.y - _touchLast[i].y;
             if (fabs(dx) < 0.5 && fabs(dy) < 0.5 && (dx != 0 || dy != 0)) {  // ignore jumps (finger lifted and put down elsewhere)
                 double gain = MCMouseGrabbed ? kTouchLook : kTouchPointer;
                 [self nudge:CGPointMake(dx * gain, -dy * gain)];
@@ -464,8 +476,8 @@ static unichar CharForHID(long u, BOOL shift, BOOL caps) {
                 if (_touchTravel > 0.06) { _focusNav = NO; _remotePointer = YES; }  // a swipe, not a click's wobble
             }
         }
-        _touching = touching;
-        _touchLast = p;
+        _touching[i] = touching;
+        _touchLast[i] = p;
     }
     for (int b = 0; b < RemoteCount; b++) {
         BOOL down = _remoteGC[b] || _remoteUI[b] || _remoteLatch[b];
